@@ -12,7 +12,6 @@ import sys
 
 from bilibili.client import BiliClient, BiliApiError, get_playurl, get_video_info
 from bilibili.url_parser import parse_url
-from bilibili.qrlogin import qrcode_login
 from downloader import download_stream
 
 
@@ -63,15 +62,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("url")
     ap.add_argument("--cookie-file", default="cookie.txt")
-    ap.add_argument("--login", action="store_true",
-                    help="启动扫码登录（忘记密码也可用，B站App扫码即可）")
     ap.add_argument("--qn", type=int, default=64, help="目标清晰度: 16/32/64/80/112")
     ap.add_argument("--out-dir", default="downloads")
     args = ap.parse_args()
 
     cookie = ""
-    if args.login:
-        cookie = qrcode_login(save_path=args.cookie_file)
     if os.path.exists(args.cookie_file):
         with open(args.cookie_file, "r", encoding="utf-8") as f:
             cookie = f.read().strip()
