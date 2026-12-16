@@ -473,8 +473,8 @@ class BparseApp:
                 parent=self.root,
             ):
                 return
-            if link_tab:
-                link_tab.shutdown()
+        if link_tab:
+            link_tab.shutdown()
         self.root.destroy()
 
     def browse_cache(self):

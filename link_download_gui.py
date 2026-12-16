@@ -97,6 +97,7 @@ class LinkDownloadFrame(ttk.Frame):
         self.parse_pages = []
         self.page_labels = []
         self._closing = False
+        self._poll_after_id = None
 
         self._build_ui()
         self._update_cookie_button()
@@ -335,15 +336,64 @@ class LinkDownloadFrame(ttk.Frame):
         cookie = load_cookie(path) if os.path.isfile(path) else ""
         return BiliClient(cookie=cookie)
 
+    def _compose_parse_hint(self, info, logged_in, note=""):
+        if info.get("is_upower_exclusive"):
+            if logged_in:
+                hint = (
+                    "充电专属视频：将使用已配置的账号 Cookie 尝试获取完整内容；"
+                    "仅当该账号已为 UP 主充电时才能下载完整版，否则会提示仅获取到试看片段。"
+                )
+            else:
+                hint = (
+                    "充电专属视频：当前没有登录 Cookie，只能获取官方试看片段。"
+                    "请点击右上角「登录 Cookie」导入已充电账号的 Cookie 后再下载。"
+                )
+        elif not logged_in:
+            hint = "免登录最高支持 720P；如需 1080P 及以上清晰度，请导入已登录账号的 Cookie。"
+        else:
+            hint = "清晰度以该账号实际可用权益为准；1080P 及以上需要登录账号。"
+        if note:
+            hint += "\n" + note
+        return hint
+
+    def _refresh_parse_cookie_state(self, logged_in, cookie_loaded, status_text):
+        """Cookie 保存/清除后同步已解析视频的提示，无需重新请求。"""
+        payload = self.parse_result
+        if not payload:
+            return
+        payload["logged_in"] = bool(logged_in)
+        payload["cookie_loaded"] = bool(cookie_loaded)
+        self.parse_status_var.set(f"解析成功 · {status_text}")
+        self.hint_var.set(self._compose_parse_hint(
+            payload.get("info") or {}, bool(logged_in), payload.get("note") or "",
+        ))
+
     def open_cookie_dialog(self):
         path = self._cookie_path()
         state, _path = self._cookie_state()
+        existing = ""
+        load_error = ""
+        if os.path.isfile(path):
+            try:
+                existing = load_cookie(path)
+            except OSError as exc:
+                load_error = str(exc)
+        if load_error:
+            state_text = f"Cookie 文件读取失败: {load_error}"
+        elif not existing or state == "empty":
+            state_text = "未配置 Cookie"
+        else:
+            state_text = (
+                _COOKIE_STATE_TEXT.get(state, state)
+                + "；点击「保存并校验」时会重新校验有效性"
+            )
+
         top = self.winfo_toplevel()
         dialog = tk.Toplevel(self)
         dialog.title("登录 Cookie 设置")
         dialog.transient(top)
-        dialog.geometry("760x470")
-        dialog.minsize(620, 420)
+        dialog.geometry("780x510")
+        dialog.minsize(640, 450)
         dialog.grab_set()
 
         body = ttk.Frame(dialog, padding=14)
@@ -354,24 +404,28 @@ class LinkDownloadFrame(ttk.Frame):
         ttk.Label(
             body,
             text=(
-                "从已登录的 B 站账号复制 Cookie（需包含 SESSDATA），粘贴到下方后点「保存」。\n"
+                "从已登录的 B 站账号复制 Cookie（需包含 SESSDATA），粘贴或修改后点击「保存并校验」。\n"
+                "程序会调用 B 站接口确认 Cookie 是否有效，校验通过后才会保存；无效或过期会提示且不保存。\n"
                 "Cookie 仅保存在本机，用于请求你的账号本来就能观看的视频；"
                 "充电专属内容需要该账号已为对应 UP 主充电。\n"
                 "本工具不会绕过充电/付费权益，未充电时只能获取官方下发的试看片段。"
             ),
-            justify="left", wraplength=710,
+            justify="left", wraplength=730,
         ).grid(row=0, column=0, sticky="w")
 
         ttk.Label(
             body,
-            text=f"当前保存位置: {path}\n当前状态: {_COOKIE_STATE_TEXT.get(state, state)}"
-                 "（已保存的 Cookie 不会在界面回显）",
-            justify="left", wraplength=710,
+            text=(
+                f"当前保存位置: {path}\n当前状态: {state_text}\n"
+                "已保存的 Cookie 会回显在下方，可直接修改；Cookie 相当于登录凭证，"
+                "请勿在公用电脑或录屏时暴露。"
+            ),
+            justify="left", wraplength=730,
         ).grid(row=1, column=0, sticky="w", pady=(8, 6))
 
         ttk.Label(
             body,
-            text="粘贴新的 Cookie（支持浏览器请求头格式、多行 name=value 或 cookie.txt）：",
+            text="Cookie 内容（支持浏览器请求头格式、多行 name=value 或 cookie.txt）：",
         ).grid(row=2, column=0, sticky="w")
 
         text_holder = ttk.Frame(body)
@@ -388,15 +442,30 @@ class LinkDownloadFrame(ttk.Frame):
         cookie_text.configure(yscrollcommand=text_scroll.set)
         cookie_text.grid(row=0, column=0, sticky="nsew")
         text_scroll.grid(row=0, column=1, sticky="ns")
+        if existing:
+            cookie_text.insert("1.0", existing)
 
-        dialog_var = tk.StringVar(value="")
+        dialog_var = tk.StringVar(
+            value="点击「保存并校验」后，程序会调用 B 站接口确认 Cookie 是否有效，通过后才会保存。"
+        )
         ttk.Label(
             body, textvariable=dialog_var, style="BparseHint.TLabel",
-            justify="left", wraplength=710,
+            justify="left", wraplength=730,
         ).grid(row=4, column=0, sticky="w", pady=(0, 6))
 
         buttons = ttk.Frame(body)
         buttons.grid(row=5, column=0, sticky="ew")
+
+        def set_busy(busy, message=""):
+            state = "disabled" if busy else "normal"
+            save_btn.config(
+                state=state, text="校验中..." if busy else "保存并校验",
+            )
+            import_btn.config(state=state)
+            clear_btn.config(state=state)
+            cookie_text.config(state="disabled" if busy else "normal")
+            if message:
+                dialog_var.set(message)
 
         def import_file():
             filename = filedialog.askopenfilename(
@@ -415,7 +484,7 @@ class LinkDownloadFrame(ttk.Frame):
                 return
             cookie_text.delete("1.0", "end")
             cookie_text.insert("1.0", raw)
-            dialog_var.set("已从文件读取 Cookie 内容，请点击「保存」。")
+            dialog_var.set("已从文件读取 Cookie 内容，请点击「保存并校验」。")
 
         def save_cookie():
             raw = normalize_cookie(cookie_text.get("1.0", "end"))
@@ -425,33 +494,121 @@ class LinkDownloadFrame(ttk.Frame):
                 )
                 return
             if not has_login_cookie(raw):
-                if not messagebox.askyesno(
-                    "确认保存",
-                    "未检测到 SESSDATA，保存后可能无法登录或下载充电专属视频。\n"
-                    "仍要保存吗？",
+                dialog_var.set("校验失败：未检测到 SESSDATA，Cookie 未保存。")
+                messagebox.showwarning(
+                    "Cookie 无效",
+                    "Cookie 中未检测到 SESSDATA，不是有效的登录 Cookie，未保存。\n"
+                    "请重新登录网页 B 站后复制完整 Cookie。",
                     parent=dialog,
-                ):
-                    return
-            file_path = self._cookie_path()
-            try:
-                parent_dir = os.path.dirname(os.path.abspath(file_path))
-                os.makedirs(parent_dir, exist_ok=True)
-                with open(file_path, "w", encoding="utf-8", newline="\n") as f:
-                    f.write(raw + "\n")
-            except OSError as exc:
-                messagebox.showerror("保存失败", str(exc), parent=dialog)
+                )
                 return
-            if not (self.config.get("cookie_file") or "").strip():
+
+            result_queue = queue.Queue()
+            poll_after_id = [None]
+            set_busy(True, "正在向 B 站校验 Cookie 是否有效，请稍候...")
+
+            def validate():
+                try:
+                    client = BiliClient(cookie=raw)
+                    result_queue.put(("ok", client.check_login()))
+                except BiliApiError as exc:
+                    result_queue.put(("api_error", str(exc)))
+                except BiliNetworkError as exc:
+                    result_queue.put(("network_error", str(exc)))
+                except Exception as exc:  # noqa: BLE001 - 线程边界
+                    result_queue.put(("error", describe_exception(exc)))
+
+            threading.Thread(
+                target=validate, name="bparse-cookie-check", daemon=True,
+            ).start()
+
+            def finish_with_failure(title, message, status):
+                set_busy(False, status)
+                messagebox.showwarning(title, message, parent=dialog)
+
+            def handle_result(kind, payload):
+                if kind == "network_error":
+                    finish_with_failure(
+                        "无法校验 Cookie",
+                        f"无法连接 B 站校验 Cookie：{payload}\n"
+                        "请检查网络后重试，Cookie 未保存。",
+                        "网络异常，无法校验 Cookie，未保存。",
+                    )
+                    return
+                if kind in ("api_error", "error"):
+                    finish_with_failure(
+                        "校验失败",
+                        f"B 站校验失败：{payload}\nCookie 未保存，请稍后重试。",
+                        "校验失败：B 站接口返回异常，未保存。",
+                    )
+                    return
+
+                result = payload if isinstance(payload, dict) else {}
+                if not result.get("is_login"):
+                    finish_with_failure(
+                        "Cookie 无效",
+                        "B 站校验结果：该 Cookie 当前不是有效登录状态"
+                        "（可能已过期、已退出登录或复制不完整），未保存。\n"
+                        "请重新登录网页 B 站后再复制 Cookie。",
+                        "校验失败：Cookie 无效或已过期，未保存。",
+                    )
+                    return
+
+                file_path = self._cookie_path()
+                try:
+                    parent_dir = os.path.dirname(os.path.abspath(file_path))
+                    os.makedirs(parent_dir, exist_ok=True)
+                    with open(file_path, "w", encoding="utf-8", newline="\n") as f:
+                        f.write(raw + "\n")
+                except OSError as exc:
+                    set_busy(False, f"校验通过，但保存文件失败：{exc}")
+                    messagebox.showerror("保存失败", str(exc), parent=dialog)
+                    return
+
                 self.config["cookie_file"] = os.path.abspath(file_path)
-            self.save_config_cb()
-            self._update_cookie_button()
-            self._log(f"已保存登录 Cookie: {file_path}")
-            messagebox.showinfo(
-                "已保存",
-                "Cookie 已保存到本机，后续解析和下载会自动使用它。",
-                parent=dialog,
-            )
-            dialog.destroy()
+                self.save_config_cb()
+                self._update_cookie_button()
+                self._refresh_parse_cookie_state(True, True, "登录 Cookie 已校验")
+                uname = result.get("uname") or ""
+                mid = result.get("mid") or 0
+                account = uname or (f"UID {mid}" if mid else "已登录账号")
+                self._log(
+                    f"Cookie 校验通过，已保存登录 Cookie（账号: {account}）: {file_path}"
+                )
+                messagebox.showinfo(
+                    "Cookie 有效",
+                    f"Cookie 校验通过，当前登录账号：{account}。\n"
+                    "已保存到本机，后续解析和下载会自动使用它。",
+                    parent=dialog,
+                )
+                dialog.destroy()
+
+            def poll_validation():
+                poll_after_id[0] = None
+                try:
+                    if not dialog.winfo_exists():
+                        return
+                    try:
+                        kind, payload = result_queue.get_nowait()
+                    except queue.Empty:
+                        poll_after_id[0] = dialog.after(100, poll_validation)
+                        return
+                    handle_result(kind, payload)
+                except tk.TclError:
+                    return
+
+            def cancel_validation_poll(event=None):
+                if event is not None and event.widget is not dialog:
+                    return
+                if poll_after_id[0] is not None:
+                    try:
+                        dialog.after_cancel(poll_after_id[0])
+                    except tk.TclError:
+                        pass
+                    poll_after_id[0] = None
+
+            dialog.bind("<Destroy>", cancel_validation_poll, add="+")
+            poll_after_id[0] = dialog.after(100, poll_validation)
 
         def clear_cookie():
             if not messagebox.askyesno(
@@ -468,19 +625,24 @@ class LinkDownloadFrame(ttk.Frame):
                 messagebox.showerror("清除失败", str(exc), parent=dialog)
                 return
             self._update_cookie_button()
+            self._refresh_parse_cookie_state(False, False, "免登录")
             self._log("已清除本机保存的 Cookie")
             dialog.destroy()
 
-        ttk.Button(
+        import_btn = ttk.Button(
             buttons, text="从文件导入...", command=import_file,
-        ).pack(side="left")
-        ttk.Button(
+        )
+        import_btn.pack(side="left")
+        clear_btn = ttk.Button(
             buttons, text="清除已保存 Cookie", command=clear_cookie,
-        ).pack(side="left", padx=(6, 0))
+        )
+        clear_btn.pack(side="left", padx=(6, 0))
         ttk.Button(buttons, text="取消", command=dialog.destroy).pack(side="right")
-        ttk.Button(buttons, text="保存", command=save_cookie).pack(
+        save_btn = ttk.Button(buttons, text="保存并校验", command=save_cookie)
+        save_btn.pack(
             side="right", padx=(0, 6),
         )
+        cookie_text.mark_set("insert", "1.0")
         cookie_text.focus_set()
 
     # --------------------------------------------------------------- parse
@@ -564,24 +726,9 @@ class LinkDownloadFrame(ttk.Frame):
             + ("    类型: 充电专属" if exclusive else "")
         )
 
-        if exclusive:
-            if logged_in:
-                hint = (
-                    "充电专属视频：将使用已配置的账号 Cookie 尝试获取完整内容；"
-                    "仅当该账号已为 UP 主充电时才能下载完整版，否则会提示仅获取到试看片段。"
-                )
-            else:
-                hint = (
-                    "充电专属视频：当前没有登录 Cookie，只能获取官方试看片段。"
-                    "请点击右上角「登录 Cookie」导入已充电账号的 Cookie 后再下载。"
-                )
-        elif not logged_in:
-            hint = "免登录最高支持 720P；如需 1080P 及以上清晰度，请导入已登录账号的 Cookie。"
-        else:
-            hint = "清晰度以该账号实际可用权益为准；1080P 及以上需要登录账号。"
-        if payload.get("note"):
-            hint += "\n" + payload["note"]
-        self.hint_var.set(hint)
+        self.hint_var.set(self._compose_parse_hint(
+            info, logged_in, payload.get("note") or "",
+        ))
 
         self.page_labels = []
         for page in self.parse_pages:
@@ -918,6 +1065,12 @@ class LinkDownloadFrame(ttk.Frame):
         if self._closing:
             return
         self._closing = True
+        if self._poll_after_id is not None:
+            try:
+                self.after_cancel(self._poll_after_id)
+            except tk.TclError:
+                pass
+            self._poll_after_id = None
         for event in list(self.cancel_events.values()):
             event.set()
         try:
@@ -938,6 +1091,7 @@ class LinkDownloadFrame(ttk.Frame):
         self.log_text.config(state="disabled")
 
     def _poll_ui_queue(self):
+        self._poll_after_id = None
         if self._closing:
             return
         try:
@@ -958,4 +1112,5 @@ class LinkDownloadFrame(ttk.Frame):
                     self._log(message[1])
         except queue.Empty:
             pass
-        self.after(100, self._poll_ui_queue)
+        if not self._closing:
+            self._poll_after_id = self.after(100, self._poll_ui_queue)
