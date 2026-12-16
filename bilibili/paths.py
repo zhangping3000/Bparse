@@ -25,6 +25,11 @@ def resource_dir():
     return app_base_dir()
 
 
+def resource_file(*parts):
+    """定位随程序分发的资源文件（源码运行时位于项目根目录）。"""
+    return os.path.join(resource_dir(), *parts)
+
+
 def find_binary(name):
     """查找 ffmpeg/ffprobe：内置优先，其次 PATH，最后返回原名让系统解析。"""
     exe_name = name + ".exe"

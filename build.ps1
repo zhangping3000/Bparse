@@ -14,6 +14,11 @@ $ffprobe = Join-Path $ffmpegDir.FullName "bin\ffprobe.exe"
 if (-not (Test-Path $ffmpeg) -or -not (Test-Path $ffprobe)) {
     throw "ffmpeg.exe or ffprobe.exe is missing."
 }
+$assetsDir = Join-Path $root "assets"
+$icon = Join-Path $assetsDir "bparse.ico"
+if (-not (Test-Path $icon)) {
+    throw "assets\bparse.ico is missing."
+}
 
 # 直接调用 python.exe，避免部分环境里的 python.cmd 包装器吞掉真实退出码。
 $pythonExe = (Get-Command python.exe -ErrorAction Stop | Select-Object -First 1).Source
@@ -22,6 +27,8 @@ $pyInstallerArgs = @(
     "-m", "PyInstaller",
     "--noconfirm", "--clean", "--onefile", "--windowed",
     "--name", "Bparse",
+    "--icon", $icon,
+    "--add-data", "$assetsDir;assets",
     "--add-binary", "$ffmpeg;.",
     "--add-binary", "$ffprobe;.",
     "bparse_gui.py"

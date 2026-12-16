@@ -15,8 +15,10 @@ from bilibili.paths import (
     default_download_dir,
     get_ffmpeg as find_ffmpeg,
     get_ffprobe as find_ffprobe,
+    resource_file,
 )
 from link_download_gui import LinkDownloadFrame
+import ui_theme as ui
 
 
 def get_ffmpeg():
@@ -324,55 +326,113 @@ def convert_video(video, output_dir, mode, log_queue, index, total):
 class BparseApp:
     def __init__(self, root):
         self.root = root
+        ui.apply_theme(self.root)
+        self.root.configure(bg=ui.BG)
         self.root.title("Bparse - B站视频下载与缓存转换")
         # 适配 1366×768 / 1920×1080 高缩放等常见笔记本屏幕，避免窗口超出桌面。
         screen_w = self.root.winfo_screenwidth()
         screen_h = self.root.winfo_screenheight()
-        width = min(1020, max(880, screen_w - 80))
-        height = min(730, max(580, screen_h - 120))
+        width = min(1040, max(900, screen_w - 100))
+        height = min(740, max(620, screen_h - 110))
         x = max(0, (screen_w - width) // 2)
         y = max(0, (screen_h - height) // 2 - 20)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
-        self.root.minsize(860, 560)
+        self.root.minsize(900, 620)
 
         self.videos = []
         self.log_queue = queue.Queue()
         self.converting = False
         self.config = load_config()
+        self._window_icon = None
+        self._header_logo = None
+        self._load_icons()
 
         self.setup_ui()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(100, self.process_queue)
 
+    def _load_icons(self):
+        png_path = resource_file("assets", "bparse-128.png")
+        if os.path.isfile(png_path):
+            try:
+                self._window_icon = tk.PhotoImage(file=png_path)
+                self.root.iconphoto(True, self._window_icon)
+            except tk.TclError:
+                self._window_icon = None
+        ico_path = resource_file("assets", "bparse.ico")
+        if os.path.isfile(ico_path):
+            try:
+                self.root.iconbitmap(default=ico_path)
+            except tk.TclError:
+                pass
+        logo_path = resource_file("assets", "bparse-48.png")
+        if os.path.isfile(logo_path):
+            try:
+                self._header_logo = tk.PhotoImage(file=logo_path)
+            except tk.TclError:
+                self._header_logo = None
+
+    def _build_header(self):
+        header = tk.Frame(self.root, bg=ui.SURFACE, height=66)
+        header.pack(fill="x")
+        header.pack_propagate(False)
+
+        left = tk.Frame(header, bg=ui.SURFACE)
+        left.pack(side="left", padx=(18, 0))
+        if self._header_logo is not None:
+            tk.Label(
+                left, image=self._header_logo, bg=ui.SURFACE, bd=0,
+            ).pack(side="left")
+        text = tk.Frame(left, bg=ui.SURFACE)
+        text.pack(side="left", padx=(10, 0))
+        tk.Label(
+            text, text="Bparse", bg=ui.SURFACE, fg=ui.TEXT,
+            font=(ui.FONT, 17, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            text, text="B站视频下载 · 缓存转换", bg=ui.SURFACE, fg=ui.MUTED,
+            font=(ui.FONT, 9),
+        ).pack(anchor="w")
+
+        tk.Label(
+            header, text="本地处理 · Cookie 不上传", bg=ui.ACCENT_SOFT,
+            fg=ui.ACCENT_PRESSED, font=(ui.FONT, 9), padx=12, pady=5,
+        ).pack(side="right", padx=(0, 18))
+        tk.Frame(self.root, bg=ui.BORDER, height=1).pack(fill="x")
+
     def setup_ui(self):
+        self._build_header()
         self.notebook = ttk.Notebook(self.root)
         self.notebook.pack(fill="both", expand=True)
-        self.convert_tab = ttk.Frame(self.notebook)
-        self.notebook.add(self.convert_tab, text=" 缓存转换 ")
+        self.convert_tab = ttk.Frame(self.notebook, style="Page.TFrame")
 
         # 顶部：路径设置
-        path_frame = ttk.LabelFrame(self.convert_tab, text="路径设置", padding=10)
-        path_frame.pack(fill="x", padx=10, pady=5)
+        path_frame = ttk.LabelFrame(self.convert_tab, text="路径设置", padding=(12, 10))
+        path_frame.pack(fill="x", padx=12, pady=(10, 6))
 
         # 缓存目录
         ttk.Label(path_frame, text="缓存目录:").grid(row=0, column=0, sticky="w", pady=2)
         self.cache_path_var = tk.StringVar(value=self.config["cache_path"])
         cache_entry = ttk.Entry(path_frame, textvariable=self.cache_path_var, width=60)
         cache_entry.grid(row=0, column=1, sticky="ew", padx=5)
-        ttk.Button(path_frame, text="浏览...", command=self.browse_cache).grid(row=0, column=2)
+        ttk.Button(path_frame, text="浏览...", width=8,
+                   command=self.browse_cache).grid(row=0, column=2)
 
         # 导出目录
         ttk.Label(path_frame, text="导出目录:").grid(row=1, column=0, sticky="w", pady=2)
         self.output_path_var = tk.StringVar(value=self.config["output_path"])
         output_entry = ttk.Entry(path_frame, textvariable=self.output_path_var, width=60)
         output_entry.grid(row=1, column=1, sticky="ew", padx=5)
-        ttk.Button(path_frame, text="浏览...", command=self.browse_output).grid(row=1, column=2)
+        ttk.Button(path_frame, text="浏览...", width=8,
+                   command=self.browse_output).grid(row=1, column=2)
 
         path_frame.columnconfigure(1, weight=1)
 
         # 中间：模式 + 扫描按钮
-        mid_frame = ttk.Frame(self.convert_tab, padding=5)
-        mid_frame.pack(fill="x", padx=10, pady=5)
+        mid_frame = ttk.LabelFrame(
+            self.convert_tab, text="转换设置", padding=(12, 8),
+        )
+        mid_frame.pack(fill="x", padx=12, pady=6)
 
         ttk.Label(mid_frame, text="转换模式:").pack(side="left")
         self.mode_var = tk.StringVar(value=self.config["mode"])
@@ -383,12 +443,15 @@ class BparseApp:
                         variable=self.mode_var, value="h264",
                         command=self.on_mode_changed).pack(side="left", padx=5)
 
-        self.scan_btn = ttk.Button(mid_frame, text="扫描缓存", command=self.scan_videos)
-        self.scan_btn.pack(side="right", padx=5)
+        self.scan_btn = ttk.Button(
+            mid_frame, text="扫描缓存", command=self.scan_videos,
+            style="Primary.TButton", width=10,
+        )
+        self.scan_btn.pack(side="right", padx=(5, 0))
 
         # 视频列表
-        list_frame = ttk.LabelFrame(self.convert_tab, text="视频列表", padding=5)
-        list_frame.pack(fill="both", expand=True, padx=10, pady=5)
+        list_frame = ttk.LabelFrame(self.convert_tab, text="视频列表", padding=(10, 8))
+        self.list_frame = list_frame
 
         # 表头
         header_frame = ttk.Frame(list_frame)
@@ -402,7 +465,9 @@ class BparseApp:
         list_container = ttk.Frame(list_frame)
         list_container.pack(fill="both", expand=True)
 
-        self.list_canvas = tk.Canvas(list_container, highlightthickness=0)
+        self.list_canvas = tk.Canvas(
+            list_container, highlightthickness=0, bd=0, background=ui.SURFACE,
+        )
         scrollbar = ttk.Scrollbar(list_container, orient="vertical",
                                    command=self.list_canvas.yview)
         self.scrollable_frame = ttk.Frame(self.list_canvas)
@@ -427,40 +492,71 @@ class BparseApp:
         self.video_checkboxes = []
 
         # 底部：转换按钮 + 进度
-        bottom_frame = ttk.Frame(self.convert_tab, padding=5)
-        bottom_frame.pack(fill="x", padx=10, pady=5)
+        bottom_frame = ttk.Frame(self.convert_tab, style="Page.TFrame", padding=(0, 4))
+        self.convert_bottom_frame = bottom_frame
 
         self.convert_btn = ttk.Button(bottom_frame, text="开始转换",
-                                       command=self.start_conversion)
+                                      command=self.start_conversion,
+                                      style="Primary.TButton", width=10)
         self.convert_btn.pack(side="left")
 
         self.progress_var = tk.DoubleVar()
         self.progress_bar = ttk.Progressbar(bottom_frame, variable=self.progress_var,
-                                            maximum=100, length=400)
-        self.progress_bar.pack(side="left", fill="x", expand=True, padx=10)
+                                            maximum=100, length=300)
+        self.progress_bar.pack(side="left", fill="x", expand=True, padx=12)
 
-        self.status_label = ttk.Label(bottom_frame, text="就绪")
-        self.status_label.pack(side="right")
+        self.convert_log_btn = ttk.Button(
+            bottom_frame, text="显示日志", width=8,
+            command=self._toggle_convert_log, style="Soft.TButton",
+        )
+        self.convert_log_btn.pack(side="right", padx=(6, 0))
+
+        self.status_label = ttk.Label(bottom_frame, text="就绪", style="Page.TLabel")
+        self.status_label.pack(side="right", padx=(8, 0))
 
         ttk.Button(bottom_frame, text="使用说明",
-                   command=self.show_help).pack(side="right", padx=(5, 0))
+                   command=self.show_help, style="Outline.TButton").pack(
+            side="right", padx=(6, 0),
+        )
 
         # 日志区域
-        log_frame = ttk.LabelFrame(self.convert_tab, text="日志", padding=5)
-        log_frame.pack(fill="both", expand=False, padx=10, pady=5)
+        log_frame = ttk.LabelFrame(self.convert_tab, text="日志", padding=(10, 6))
+        self.convert_log_frame = log_frame
 
-        self.log_text = tk.Text(log_frame, height=8, wrap="word", state="disabled")
+        self.log_text = tk.Text(log_frame, height=6, wrap="word", state="disabled")
+        ui.style_log_text(self.log_text)
         log_scroll = ttk.Scrollbar(log_frame, orient="vertical",
                                     command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=log_scroll.set)
         self.log_text.pack(side="left", fill="both", expand=True)
         log_scroll.pack(side="right", fill="y")
 
-        # 第二个页签：链接解析下载
+        # 固定底部操作条；日志默认折叠，视频列表占用剩余空间。
+        bottom_frame.pack(side="bottom", fill="x", padx=12, pady=(2, 0))
+        list_frame.pack(side="top", fill="both", expand=True, padx=12, pady=6)
+
+        # 链接解析下载作为默认页签，缓存转换作为第二个页签
         self.link_tab = LinkDownloadFrame(
             self.notebook, self.config, lambda: save_config(self.config),
         )
-        self.notebook.add(self.link_tab, text=" 链接下载 ")
+        self.notebook.add(self.link_tab, text="链接下载")
+        self.notebook.add(self.convert_tab, text="缓存转换")
+        self.notebook.select(self.link_tab)
+
+    def _toggle_convert_log(self):
+        if self.convert_log_frame.winfo_manager():
+            self.convert_log_frame.pack_forget()
+            self.list_frame.pack(
+                side="top", fill="both", expand=True, padx=12, pady=6,
+            )
+            self.convert_log_btn.config(text="显示日志")
+        else:
+            self.list_frame.pack_forget()
+            self.convert_log_frame.pack(
+                side="top", fill="both", expand=True, padx=12, pady=6,
+            )
+            self.convert_log_btn.config(text="返回列表")
+            self.log_text.see("end")
 
     def _on_close(self):
         link_tab = getattr(self, "link_tab", None)
@@ -673,6 +769,10 @@ def _self_test():
         probe.withdraw()
         app = BparseApp(probe)
         probe.update_idletasks()
+        if app._header_logo is None or app._window_icon is None:
+            app.link_tab.shutdown()
+            probe.destroy()
+            return 1
         app.link_tab.shutdown()
         probe.destroy()
         return 0

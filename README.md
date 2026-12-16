@@ -8,6 +8,10 @@ Bparse 是一个 Windows 桌面工具，包含两个功能：
    - 支持充电专属视频：使用**已为对应 UP 主充电的账号 Cookie** 下载完整内容；没有完整权益时只能拿到官方试看片段，程序会明确提示并在文件名中标注“（试看）”。
 2. **缓存转换**：把 B 站手机 APP 缓存的 `.m4s` 视频转换为 MP4，支持快速复制与 H.264 转码。
 
+### 界面预览
+
+![Bparse 链接下载页](docs/screenshots/main-link.png)
+
 > **合规声明**
 > 本项目仅用于个人学习、备份和格式转换，请遵守 B 站用户协议与版权法律法规，不要分享、传播或商用下载的内容。
 > 本工具**不包含**绕过充电、付费、会员、DRM 或地区限制的技术手段。充电专属/付费内容仅通过用户自己账号的登录 Cookie 向 B 站官方接口请求，是否可下载完全取决于该账号本身是否拥有观看权益。
@@ -16,11 +20,13 @@ Bparse 是一个 Windows 桌面工具，包含两个功能：
 
 ## 一、快速开始
 
-运行 `dist/Bparse.exe`（或从源码执行 `python bparse_gui.py`），主窗口有两个页签：**缓存转换** 与 **链接下载**。
+运行 `dist/Bparse.exe`（或从源码执行 `python bparse_gui.py`），启动后默认进入「**链接下载**」页签，也可以通过顶部页签切换到「**缓存转换**」。
+
+界面采用统一的自定义主题：渐变下载图标同时用作 EXE 图标、窗口图标和标题栏 Logo，页面使用浅色卡片布局、玫红主按钮与可折叠的日志视图。
 
 ### 链接下载步骤
 
-1. 切换到「**链接下载**」页签。
+1. 打开软件（默认即「**链接下载**」页签）。
 2. 粘贴视频链接、`b23.tv` 分享短链，或直接输入 `BV...` / `av...`。
    - 支持普通投稿视频以及带 `?p=2` 的分P链接；也支持从分享文案中自动提取短链。
 3. 点击「**解析链接**」，查看标题、UP 主、时长、分P数量和充电专属提示。
@@ -28,7 +34,7 @@ Bparse 是一个 Windows 桌面工具，包含两个功能：
 5. 点击「**加入下载队列**」，任务会自动按顺序下载。
    - 队列中可「取消当前任务」「重试所选任务」「清除已结束」。
    - 更换登录 Cookie 后，重试失败/已取消/仅试看的任务会使用新的 Cookie。
-6. 下载完成后，在队列中可看到实际清晰度、文件大小；日志区会显示输出路径。
+6. 下载完成后，在队列中可看到实际清晰度、文件大小；底部点击「**显示日志**」可查看输出路径与运行日志（队列区域会切换为日志视图，点击「**返回队列**」切回）。
 
 ### 清晰度与通道说明
 
@@ -87,6 +93,7 @@ Bparse 是一个 Windows 桌面工具，包含两个功能：
 - **提示“仅获取到试看片段”**：说明当前账号没有完整观看权益或未提供登录 Cookie，文件已保存但带“（试看）”后缀。配置已充电账号的 Cookie 后重试。
 - **找不到 FFmpeg**：源码运行优先使用项目里的 FFmpeg 目录，其次使用 PATH；打包版本已内置 `ffmpeg.exe` / `ffprobe.exe`。
 - **窗口较小**：窗口会按当前屏幕自动调整初始大小，可手动最大化或拖动调整。
+- **界面图标**：应用图标与标题栏 Logo 由 `assets/` 提供；源码运行时自动加载项目内图标，打包版本会一并内置。
 
 ---
 
@@ -134,6 +141,7 @@ python url_dl.py "https://b23.tv/xxxxxx" --page 2
    - **快速复制**：直接复制音视频流，速度快、文件小，需要播放器支持 AV1 等源编码；
    - **转码 H.264**：重新编码为 H.264，兼容性更好，速度较慢。
 3. 点击「扫描缓存」，勾选视频，再点击「开始转换」。
+   - 底部「显示日志」可切换到转换日志视图，点击「返回列表」回到视频列表。
 
 B 站缓存目录结构示例：
 
@@ -179,7 +187,7 @@ python -m pip install -r requirements-dev.txt
 .\build.ps1
 ```
 
-`build.ps1` 会调用 PyInstaller，以 `--onefile --windowed` 方式打包 `bparse_gui.py`，并把项目内 FFmpeg 的 `ffmpeg.exe`、`ffprobe.exe` 一起内置。生成文件位于 `dist\Bparse.exe`。
+`build.ps1` 会调用 PyInstaller，以 `--onefile --windowed` 方式打包 `bparse_gui.py`，并把项目内 FFmpeg 的 `ffmpeg.exe`、`ffprobe.exe` 以及 `assets/` 下的图标资源一起内置，同时通过 `--icon` 写入 EXE 图标。生成文件位于 `dist\Bparse.exe`。
 
 打包后自检：
 
@@ -190,6 +198,14 @@ echo $LASTEXITCODE
 
 `dist/` 与 `build/`、`*.spec` 属于构建产物，已在 `.gitignore` 中忽略；如需分发，复制 `dist\Bparse.exe` 即可。首次运行无需安装 Python 或 FFmpeg。
 
+如需重新生成图标（已提交的 `assets/` 可直接使用，无需执行）：
+
+```powershell
+python tools/generate_icon.py
+```
+
+该脚本需要 Pillow 与 numpy（均已列入 `requirements-dev.txt`）。
+
 ---
 
 ## 六、项目结构
@@ -198,6 +214,7 @@ echo $LASTEXITCODE
 Bparse/
 ├─ bparse_gui.py              # 主窗口：缓存转换 + 链接下载页签
 ├─ link_download_gui.py       # 链接下载页签：解析、Cookie 对话框、任务队列
+├─ ui_theme.py                # 统一配色、字体与 ttk 样式
 ├─ url_dl.py                  # 链接下载命令行入口
 ├─ downloader.py              # 流下载：Range 续传、重试、主备 CDN、取消
 ├─ bilibili/
@@ -207,6 +224,8 @@ Bparse/
 │  ├─ media.py                # FFmpeg 合并/拼接/时长探测
 │  └─ paths.py                # 程序目录、内置 FFmpeg、默认路径
 ├─ tests/                     # unittest 离线测试
+├─ assets/                    # 应用图标（.ico 与多尺寸 PNG）
+├─ tools/generate_icon.py     # 图标生成脚本（Pillow + numpy）
 ├─ docs/PLAN-链接下载.md      # 功能方案与实现记录
 ├─ build.ps1                  # PyInstaller 打包脚本
 ├─ requirements.txt           # 运行无第三方依赖
@@ -218,7 +237,7 @@ Bparse/
 ## 七、技术栈
 
 - 语言：Python 3.8+
-- 界面：Tkinter / ttk
+- 界面：Tkinter / ttk（clam 主题 + 自定义配色、字体与控件样式）
 - 网络：标准库 `urllib`（B 站 API、CDN 下载）
 - 视频处理：FFmpeg（无损复制合并/拼接、ffprobe 时长校验）
 - 打包：PyInstaller

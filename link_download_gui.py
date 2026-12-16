@@ -32,6 +32,7 @@ from bilibili.paths import (
     get_ffprobe,
 )
 from bilibili.url_parser import parse_url
+import ui_theme as ui
 
 _TASK_COLUMNS = ("title", "quality", "progress", "status")
 _COOKIE_STATE_TEXT = {
@@ -83,7 +84,7 @@ class LinkDownloadFrame(ttk.Frame):
     """链接下载页签。所有 Tk 操作都在主线程，解析/下载在后台线程。"""
 
     def __init__(self, parent, config, save_config_cb=None):
-        super().__init__(parent, padding=10)
+        super().__init__(parent, padding=(12, 10, 12, 10), style="Page.TFrame")
         self.config = config
         self.save_config_cb = save_config_cb or (lambda: None)
 
@@ -110,14 +111,10 @@ class LinkDownloadFrame(ttk.Frame):
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self):
-        style = ttk.Style(self)
-        style.configure("BparseHint.TLabel", foreground="#b45309")
-        style.configure("BparseInfo.TLabel", foreground="#1f4e79")
-
         self.columnconfigure(0, weight=1)
 
         # 1. 链接输入与解析
-        parse_frame = ttk.LabelFrame(self, text="1. 解析视频链接", padding=8)
+        parse_frame = ttk.LabelFrame(self, text="1. 解析视频链接", padding=(12, 10))
         parse_frame.pack(fill="x")
         parse_frame.columnconfigure(1, weight=1)
 
@@ -127,11 +124,12 @@ class LinkDownloadFrame(ttk.Frame):
         self.url_entry.grid(row=0, column=1, sticky="ew", padx=6)
         self.url_entry.bind("<Return>", lambda _e: self.start_parse())
         self.parse_btn = ttk.Button(
-            parse_frame, text="解析链接", width=10, command=self.start_parse,
+            parse_frame, text="解析链接", width=9, command=self.start_parse,
+            style="Primary.TButton",
         )
         self.parse_btn.grid(row=0, column=2)
         self.cookie_btn = ttk.Button(
-            parse_frame, text="登录 Cookie", width=20,
+            parse_frame, text="登录 Cookie", width=19,
             command=self.open_cookie_dialog,
         )
         self.cookie_btn.grid(row=0, column=3, padx=(6, 0))
@@ -139,30 +137,42 @@ class LinkDownloadFrame(ttk.Frame):
         self.parse_status_var = tk.StringVar(
             value="粘贴 B 站视频链接、分享短链，或直接输入 BV/av 号"
         )
-        ttk.Label(
+        self.parse_status_label = ttk.Label(
             parse_frame, textvariable=self.parse_status_var,
-            style="BparseHint.TLabel", anchor="w", justify="left", wraplength=900,
-        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(5, 0))
+            style="BparseHint.TLabel", anchor="w", justify="left", wraplength=860,
+        )
+        self.parse_status_label.grid(
+            row=1, column=0, columnspan=4, sticky="w", pady=(6, 0),
+        )
 
         self.info_var = tk.StringVar(value="")
         self.info_label = ttk.Label(
             parse_frame, textvariable=self.info_var, style="BparseInfo.TLabel",
-            justify="left", anchor="w", wraplength=900,
+            justify="left", anchor="w", wraplength=860,
         )
-        self.info_label.grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.info_label.grid(row=2, column=0, columnspan=4, sticky="w", pady=(5, 0))
 
         self.hint_var = tk.StringVar(value="")
         self.hint_label = ttk.Label(
             parse_frame, textvariable=self.hint_var, style="BparseHint.TLabel",
-            justify="left", anchor="w", wraplength=900,
+            justify="left", anchor="w", wraplength=860,
         )
-        self.hint_label.grid(row=3, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        self.hint_label.grid(row=3, column=0, columnspan=4, sticky="w", pady=(3, 0))
+
+        def resize_parse_labels(event):
+            wrap = max(320, event.width - 28)
+            for label in (
+                self.parse_status_label, self.info_label, self.hint_label,
+            ):
+                label.configure(wraplength=wrap)
+
+        parse_frame.bind("<Configure>", resize_parse_labels, add="+")
 
         # 2. 分P、清晰度、输出目录
         options_frame = ttk.LabelFrame(
-            self, text="2. 选择分P、清晰度与保存位置", padding=8,
+            self, text="2. 选择分P、清晰度与保存位置", padding=(12, 10),
         )
-        options_frame.pack(fill="x", pady=(7, 0))
+        options_frame.pack(fill="x", pady=(8, 0))
         options_frame.columnconfigure(1, weight=1)
         options_frame.columnconfigure(4, weight=1)
 
@@ -213,24 +223,24 @@ class LinkDownloadFrame(ttk.Frame):
         )
 
         self.add_btn = ttk.Button(
-            options_frame, text="加入下载队列", width=16,
+            options_frame, text="加入下载队列", width=13,
             command=self.enqueue_task, state="disabled",
+            style="Primary.TButton",
         )
         self.add_btn.grid(
             row=0, column=4, columnspan=2, sticky="e", padx=(0, 0),
         )
 
         # 3. 下载队列
-        queue_frame = ttk.LabelFrame(self, text="3. 下载队列", padding=8)
-        queue_frame.pack(fill="both", expand=True, pady=(7, 0))
+        queue_frame = ttk.LabelFrame(self, text="3. 下载队列", padding=(12, 8))
+        self.queue_frame = queue_frame
 
         tree_holder = ttk.Frame(queue_frame)
-        tree_holder.pack(fill="both", expand=True)
         tree_holder.columnconfigure(0, weight=1)
         tree_holder.rowconfigure(0, weight=1)
 
         self.tree = ttk.Treeview(
-            tree_holder, columns=_TASK_COLUMNS, show="headings", height=5,
+            tree_holder, columns=_TASK_COLUMNS, show="headings", height=4,
             selectmode="browse",
         )
         headings = {
@@ -246,10 +256,10 @@ class LinkDownloadFrame(ttk.Frame):
                 anchor="w" if column == "title" else "center",
                 stretch=stretch,
             )
-        self.tree.tag_configure("success", foreground="#15803d")
-        self.tree.tag_configure("preview", foreground="#b45309")
-        self.tree.tag_configure("failed", foreground="#b91c1c")
-        self.tree.tag_configure("cancelled", foreground="#6b7280")
+        self.tree.tag_configure("success", foreground=ui.SUCCESS)
+        self.tree.tag_configure("preview", foreground=ui.WARNING)
+        self.tree.tag_configure("failed", foreground=ui.DANGER)
+        self.tree.tag_configure("cancelled", foreground=ui.MUTED)
         yscroll = ttk.Scrollbar(
             tree_holder, orient="vertical", command=self.tree.yview,
         )
@@ -258,10 +268,10 @@ class LinkDownloadFrame(ttk.Frame):
         yscroll.grid(row=0, column=1, sticky="ns")
 
         queue_buttons = ttk.Frame(queue_frame)
-        queue_buttons.pack(fill="x", pady=(6, 0))
+        queue_buttons.pack(side="bottom", fill="x", pady=(6, 0))
         self.cancel_btn = ttk.Button(
             queue_buttons, text="取消当前任务", state="disabled",
-            command=self.cancel_current,
+            command=self.cancel_current, style="Danger.TButton",
         )
         self.cancel_btn.pack(side="left")
         ttk.Button(
@@ -273,14 +283,21 @@ class LinkDownloadFrame(ttk.Frame):
         ttk.Label(
             queue_buttons,
             text="提示：充电任务需先导入登录 Cookie；试看片段可配置 Cookie 后重试",
+            style="Muted.TLabel",
         ).pack(side="right")
+        tree_holder.pack(side="top", fill="both", expand=True)
 
         # 底部当前任务进度
-        bottom = ttk.Frame(self)
-        bottom.pack(fill="x", pady=(7, 0))
+        bottom = ttk.Frame(self, style="Page.TFrame")
         self.status_var = tk.StringVar(value="就绪")
+        self.log_btn = ttk.Button(
+            bottom, text="显示日志", width=8, command=self._toggle_log,
+            style="Soft.TButton",
+        )
+        self.log_btn.pack(side="right", padx=(6, 0))
         ttk.Label(
             bottom, textvariable=self.status_var, width=38, anchor="e",
+            style="Page.TLabel",
         ).pack(side="right", padx=(8, 0))
         self.progress_var = tk.DoubleVar(value=0)
         self.progress_bar = ttk.Progressbar(
@@ -289,18 +306,33 @@ class LinkDownloadFrame(ttk.Frame):
         self.progress_bar.pack(side="left", fill="x", expand=True)
 
         # 日志
-        log_frame = ttk.LabelFrame(self, text="日志", padding=4)
-        log_frame.pack(fill="x", pady=(7, 0))
-        self.log_text = tk.Text(
-            log_frame, height=6, wrap="word", state="disabled",
-            relief="flat", borderwidth=1,
-        )
+        log_frame = ttk.LabelFrame(self, text="日志", padding=(10, 6))
+        self.log_frame = log_frame
+        self.log_text = tk.Text(log_frame, height=5, wrap="word", state="disabled")
+        ui.style_log_text(self.log_text)
         log_scroll = ttk.Scrollbar(
             log_frame, orient="vertical", command=self.log_text.yview,
         )
         self.log_text.configure(yscrollcommand=log_scroll.set)
         self.log_text.pack(side="left", fill="both", expand=True)
         log_scroll.pack(side="right", fill="y")
+
+        # 队列与日志共用主区域，通过底部按钮切换，避免小窗口下互相挤压。
+        bottom.pack(side="bottom", fill="x", pady=(7, 0))
+        queue_frame.pack(side="top", fill="both", expand=True, pady=(8, 0))
+
+    def _toggle_log(self):
+        if self.log_frame.winfo_manager():
+            self.log_frame.pack_forget()
+            self.queue_frame.pack(side="top", fill="both", expand=True, pady=(8, 0))
+            self.log_btn.config(text="显示日志")
+        else:
+            self.queue_frame.pack_forget()
+            self.log_frame.pack(
+                side="top", fill="both", expand=True, pady=(8, 0),
+            )
+            self.log_btn.config(text="返回队列")
+            self.log_text.see("end")
 
     # -------------------------------------------------------------- cookie
     def _cookie_path(self):
@@ -392,11 +424,22 @@ class LinkDownloadFrame(ttk.Frame):
         dialog = tk.Toplevel(self)
         dialog.title("登录 Cookie 设置")
         dialog.transient(top)
-        dialog.geometry("780x510")
-        dialog.minsize(640, 450)
+        dialog.configure(bg=ui.SURFACE)
+        dialog_w, dialog_h = 800, 540
+        top.update_idletasks()
+        parent_x = top.winfo_rootx()
+        parent_y = top.winfo_rooty()
+        parent_w = max(top.winfo_width(), dialog_w)
+        parent_h = max(top.winfo_height(), dialog_h)
+        pos_x = parent_x + (parent_w - dialog_w) // 2
+        pos_y = parent_y + (parent_h - dialog_h) // 2
+        pos_x = max(0, min(pos_x, max(0, top.winfo_screenwidth() - dialog_w)))
+        pos_y = max(0, min(pos_y, max(0, top.winfo_screenheight() - dialog_h)))
+        dialog.geometry(f"{dialog_w}x{dialog_h}+{pos_x}+{pos_y}")
+        dialog.minsize(660, 480)
         dialog.grab_set()
 
-        body = ttk.Frame(dialog, padding=14)
+        body = ttk.Frame(dialog, padding=16)
         body.pack(fill="both", expand=True)
         body.columnconfigure(0, weight=1)
         body.rowconfigure(3, weight=1)
@@ -410,7 +453,7 @@ class LinkDownloadFrame(ttk.Frame):
                 "充电专属内容需要该账号已为对应 UP 主充电。\n"
                 "本工具不会绕过充电/付费权益，未充电时只能获取官方下发的试看片段。"
             ),
-            justify="left", wraplength=730,
+            justify="left", wraplength=750,
         ).grid(row=0, column=0, sticky="w")
 
         ttk.Label(
@@ -420,7 +463,7 @@ class LinkDownloadFrame(ttk.Frame):
                 "已保存的 Cookie 会回显在下方，可直接修改；Cookie 相当于登录凭证，"
                 "请勿在公用电脑或录屏时暴露。"
             ),
-            justify="left", wraplength=730,
+            justify="left", wraplength=750,
         ).grid(row=1, column=0, sticky="w", pady=(8, 6))
 
         ttk.Label(
@@ -432,10 +475,8 @@ class LinkDownloadFrame(ttk.Frame):
         text_holder.grid(row=3, column=0, sticky="nsew", pady=(4, 6))
         text_holder.columnconfigure(0, weight=1)
         text_holder.rowconfigure(0, weight=1)
-        cookie_text = tk.Text(
-            text_holder, height=8, wrap="char", undo=True,
-            relief="solid", borderwidth=1,
-        )
+        cookie_text = tk.Text(text_holder, height=9, wrap="char", undo=True)
+        ui.style_cookie_text(cookie_text)
         text_scroll = ttk.Scrollbar(
             text_holder, orient="vertical", command=cookie_text.yview,
         )
@@ -450,7 +491,7 @@ class LinkDownloadFrame(ttk.Frame):
         )
         ttk.Label(
             body, textvariable=dialog_var, style="BparseHint.TLabel",
-            justify="left", wraplength=730,
+            justify="left", wraplength=750,
         ).grid(row=4, column=0, sticky="w", pady=(0, 6))
 
         buttons = ttk.Frame(body)
@@ -638,7 +679,10 @@ class LinkDownloadFrame(ttk.Frame):
         )
         clear_btn.pack(side="left", padx=(6, 0))
         ttk.Button(buttons, text="取消", command=dialog.destroy).pack(side="right")
-        save_btn = ttk.Button(buttons, text="保存并校验", command=save_cookie)
+        save_btn = ttk.Button(
+            buttons, text="保存并校验", command=save_cookie,
+            style="Primary.TButton",
+        )
         save_btn.pack(
             side="right", padx=(0, 6),
         )

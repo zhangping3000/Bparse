@@ -1,2 +1,5 @@
 # 仅打包与开发时需要；运行时无第三方依赖。
 pyinstaller>=6.0
+# 仅在重新生成 assets 图标时需要（python tools/generate_icon.py）。
+pillow>=10.0
+numpy>=1.24

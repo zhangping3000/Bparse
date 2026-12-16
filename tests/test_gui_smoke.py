@@ -8,8 +8,10 @@ from tkinter import ttk
 from unittest import mock
 
 import link_download_gui
+import ui_theme
 from bparse_gui import BparseApp
 from bilibili.client import BiliNetworkError
+from bilibili.paths import resource_file
 
 
 def _walk(widget):
@@ -53,14 +55,56 @@ class GuiSmokeTests(unittest.TestCase):
             root.update_idletasks()
             tabs = [app.notebook.tab(tab, "text").strip()
                     for tab in app.notebook.tabs()]
-            self.assertEqual(tabs, ["缓存转换", "链接下载"])
+            self.assertEqual(tabs, ["链接下载", "缓存转换"])
+            selected = app.notebook.tab(app.notebook.select(), "text").strip()
+            self.assertEqual(selected, "链接下载")
             self.assertIsNotNone(app.link_tab)
             self.assertIn("Cookie", app.link_tab.cookie_btn.cget("text"))
             self.assertEqual(app.link_tab.tree.cget("columns")[0], "title")
+            self.assertIsNotNone(app._window_icon)
+            self.assertEqual(
+                app.link_tab.queue_frame.winfo_manager(), "pack",
+            )
+            self.assertEqual(
+                app.link_tab.log_frame.winfo_manager(), "",
+            )
+            app.link_tab._toggle_log()
+            root.update_idletasks()
+            self.assertEqual(
+                app.link_tab.log_frame.winfo_manager(), "pack",
+            )
+            self.assertEqual(
+                app.link_tab.queue_frame.winfo_manager(), "",
+            )
+            self.assertEqual(
+                str(app.link_tab.log_btn.cget("text")), "返回队列",
+            )
+            app.link_tab._toggle_log()
+            root.update_idletasks()
+            self.assertEqual(
+                app.link_tab.queue_frame.winfo_manager(), "pack",
+            )
+            app._toggle_convert_log()
+            root.update_idletasks()
+            self.assertEqual(
+                app.convert_log_frame.winfo_manager(), "pack",
+            )
+            self.assertEqual(app.list_frame.winfo_manager(), "")
+            app._toggle_convert_log()
+            root.update_idletasks()
+            self.assertEqual(app.list_frame.winfo_manager(), "pack")
         finally:
             if app is not None:
                 app.link_tab.shutdown()
             root.destroy()
+
+    def test_brand_assets_exist(self):
+        for name in ("bparse.ico", "bparse-48.png", "bparse-128.png",
+                     "bparse-256.png"):
+            self.assertTrue(
+                os.path.isfile(resource_file("assets", name)),
+                f"缺少资源文件: {name}",
+            )
 
 
 class CookieDialogTests(unittest.TestCase):
@@ -69,6 +113,7 @@ class CookieDialogTests(unittest.TestCase):
             self.root = tk.Tk()
         except tk.TclError as exc:
             self.skipTest(f"当前环境无法创建 Tk 窗口: {exc}")
+        ui_theme.apply_theme(self.root)
         self.root.withdraw()
         base = os.path.join(os.path.dirname(__file__), "_runtime")
         os.makedirs(base, exist_ok=True)
