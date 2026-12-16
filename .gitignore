@@ -9,6 +9,8 @@ dist/
 .bparse_config.json
 cookie.txt
 downloads/
+tests/_runtime/
+.bparse_*/
 # FFmpeg 文档和预设不需要版本控制
 ffmpeg-8.1.2-essentials_build/doc/
 ffmpeg-8.1.2-essentials_build/presets/

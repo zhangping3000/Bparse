@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""B站缓存视频转换工具 - PC端GUI应用"""
+"""Bparse - B站缓存视频转换与链接下载 PC 端 GUI 应用"""
 
 import os
 import sys
@@ -11,23 +11,22 @@ import re
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+from bilibili.paths import (
+    default_download_dir,
+    get_ffmpeg as find_ffmpeg,
+    get_ffprobe as find_ffprobe,
+)
+from link_download_gui import LinkDownloadFrame
+
 
 def get_ffmpeg():
     """获取ffmpeg路径，支持PyInstaller打包环境"""
-    if getattr(sys, 'frozen', False):
-        path = os.path.join(sys._MEIPASS, "ffmpeg.exe")
-        if os.path.exists(path):
-            return path
-    return "ffmpeg"
+    return find_ffmpeg()
 
 
 def get_ffprobe():
     """获取ffprobe路径，支持PyInstaller打包环境"""
-    if getattr(sys, 'frozen', False):
-        path = os.path.join(sys._MEIPASS, "ffprobe.exe")
-        if os.path.exists(path):
-            return path
-    return "ffprobe"
+    return find_ffprobe()
 
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".bparse_config.json")
 
@@ -35,6 +34,9 @@ DEFAULT_CONFIG = {
     "cache_path": "",
     "output_path": "",
     "mode": "copy",
+    "download_dir": default_download_dir(),
+    "cookie_file": "",
+    "download_qn": 127,
 }
 
 
@@ -322,8 +324,16 @@ def convert_video(video, output_dir, mode, log_queue, index, total):
 class BparseApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("B站缓存视频转换工具")
-        self.root.geometry("800x600")
+        self.root.title("Bparse - B站视频下载与缓存转换")
+        # 适配 1366×768 / 1920×1080 高缩放等常见笔记本屏幕，避免窗口超出桌面。
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        width = min(1020, max(880, screen_w - 80))
+        height = min(730, max(580, screen_h - 120))
+        x = max(0, (screen_w - width) // 2)
+        y = max(0, (screen_h - height) // 2 - 20)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self.root.minsize(860, 560)
 
         self.videos = []
         self.log_queue = queue.Queue()
@@ -331,11 +341,17 @@ class BparseApp:
         self.config = load_config()
 
         self.setup_ui()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(100, self.process_queue)
 
     def setup_ui(self):
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill="both", expand=True)
+        self.convert_tab = ttk.Frame(self.notebook)
+        self.notebook.add(self.convert_tab, text=" 缓存转换 ")
+
         # 顶部：路径设置
-        path_frame = ttk.LabelFrame(self.root, text="路径设置", padding=10)
+        path_frame = ttk.LabelFrame(self.convert_tab, text="路径设置", padding=10)
         path_frame.pack(fill="x", padx=10, pady=5)
 
         # 缓存目录
@@ -355,7 +371,7 @@ class BparseApp:
         path_frame.columnconfigure(1, weight=1)
 
         # 中间：模式 + 扫描按钮
-        mid_frame = ttk.Frame(self.root, padding=5)
+        mid_frame = ttk.Frame(self.convert_tab, padding=5)
         mid_frame.pack(fill="x", padx=10, pady=5)
 
         ttk.Label(mid_frame, text="转换模式:").pack(side="left")
@@ -371,7 +387,7 @@ class BparseApp:
         self.scan_btn.pack(side="right", padx=5)
 
         # 视频列表
-        list_frame = ttk.LabelFrame(self.root, text="视频列表", padding=5)
+        list_frame = ttk.LabelFrame(self.convert_tab, text="视频列表", padding=5)
         list_frame.pack(fill="both", expand=True, padx=10, pady=5)
 
         # 表头
@@ -411,7 +427,7 @@ class BparseApp:
         self.video_checkboxes = []
 
         # 底部：转换按钮 + 进度
-        bottom_frame = ttk.Frame(self.root, padding=5)
+        bottom_frame = ttk.Frame(self.convert_tab, padding=5)
         bottom_frame.pack(fill="x", padx=10, pady=5)
 
         self.convert_btn = ttk.Button(bottom_frame, text="开始转换",
@@ -430,7 +446,7 @@ class BparseApp:
                    command=self.show_help).pack(side="right", padx=(5, 0))
 
         # 日志区域
-        log_frame = ttk.LabelFrame(self.root, text="日志", padding=5)
+        log_frame = ttk.LabelFrame(self.convert_tab, text="日志", padding=5)
         log_frame.pack(fill="both", expand=False, padx=10, pady=5)
 
         self.log_text = tk.Text(log_frame, height=8, wrap="word", state="disabled")
@@ -439,6 +455,27 @@ class BparseApp:
         self.log_text.configure(yscrollcommand=log_scroll.set)
         self.log_text.pack(side="left", fill="both", expand=True)
         log_scroll.pack(side="right", fill="y")
+
+        # 第二个页签：链接解析下载
+        self.link_tab = LinkDownloadFrame(
+            self.notebook, self.config, lambda: save_config(self.config),
+        )
+        self.notebook.add(self.link_tab, text=" 链接下载 ")
+
+    def _on_close(self):
+        link_tab = getattr(self, "link_tab", None)
+        link_active = bool(link_tab and link_tab.has_active_work())
+        if self.converting or link_active:
+            if not messagebox.askyesno(
+                "退出 Bparse",
+                "仍有任务正在进行或排队，确定要退出吗？\n"
+                "正在进行的下载/转换会被中断。",
+                parent=self.root,
+            ):
+                return
+            if link_tab:
+                link_tab.shutdown()
+        self.root.destroy()
 
     def browse_cache(self):
         path = filedialog.askdirectory(title="选择B站缓存目录")
@@ -613,7 +650,39 @@ class BparseApp:
         threading.Thread(target=do_convert, daemon=True).start()
 
 
+def _self_test():
+    """打包后的自检入口：校验下载模块、Tk 与内置 FFmpeg 可用。"""
+    try:
+        from bilibili.download import download_video  # noqa: F401
+        from bilibili.media import tool_available
+
+        for binary in (get_ffmpeg(), get_ffprobe()):
+            if not tool_available(binary):
+                return 1
+            kwargs = {
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+                "timeout": 15,
+            }
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if subprocess.run([binary, "-version"], **kwargs).returncode != 0:
+                return 1
+
+        probe = tk.Tk()
+        probe.withdraw()
+        app = BparseApp(probe)
+        probe.update_idletasks()
+        app.link_tab.shutdown()
+        probe.destroy()
+        return 0
+    except Exception:
+        return 1
+
+
 def main():
+    if "--self-test" in sys.argv[1:]:
+        sys.exit(_self_test())
     root = tk.Tk()
     app = BparseApp(root)
     root.mainloop()

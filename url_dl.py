@@ -1,151 +1,232 @@
 #!/usr/bin/env python3
-"""链接下载 CLI 原型：python url_dl.py <链接> [--cookie-file cookie.txt] [--qn 64]
+"""Bparse 链接下载 CLI：python url_dl.py <链接/ BV号> [选项]
 
-免登录可下载公开视频（最高720P）；充电专属视频需已充电账号的 Cookie
-（cookie.txt 内容为浏览器复制的原始 Cookie 头或 SESSDATA=xxx 形式）。
+示例：
+  python url_dl.py https://www.bilibili.com/video/BV1GJ411x7h7
+  python url_dl.py https://b23.tv/xxxx --qn 80 --out-dir downloads
+  python url_dl.py BV1GJ411x7h7 --list-pages
+
+免登录可下载公开视频（html5 通道最高 720P）；1080P 及以上清晰度、充电专属
+视频需要用户自己已登录账号的 Cookie（默认读取程序目录的 cookie.txt）。
+充电专属视频只使用账号本身已有的观看权益，不会绕过付费墙；无权益时只会
+得到官方下发的试看片段并给出提示。
 """
 
 import argparse
 import os
-import subprocess
 import sys
 
-from bilibili.client import BiliClient, BiliApiError, get_playurl, get_video_info
+from bilibili.client import (
+    BiliApiError,
+    BiliClient,
+    BiliNetworkError,
+    get_video_info,
+    load_cookie,
+)
+from bilibili.download import (
+    DownloadCancelled,
+    DownloadError,
+    download_video,
+    find_page,
+)
+from bilibili.media import MediaError
+from bilibili.paths import (
+    default_cookie_path,
+    get_ffmpeg,
+    get_ffprobe,
+)
 from bilibili.url_parser import parse_url
-from downloader import download_stream
 
 
-def sanitize(name):
-    for ch in '/\\:*?"<>|':
-        name = name.replace(ch, "_")
-    return name.strip().rstrip(".") or "untitled"
+def format_duration(seconds):
+    try:
+        total = int(round(float(seconds or 0)))
+    except (TypeError, ValueError):
+        return "未知"
+    total = max(0, total)
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
 
 
-def ffmpeg_bin():
-    local = os.path.join(os.path.dirname(__file__),
-                         "ffmpeg-8.1.2-essentials_build", "bin", "ffmpeg.exe")
-    return local if os.path.exists(local) else "ffmpeg"
+class ProgressPrinter:
+    """把进度事件压缩成适合终端刷新的单行输出。"""
 
+    def __init__(self):
+        self.phase = None
+        self.percent = -1
+        self.megabytes = -1
+        self.active = False
 
-def show_progress(prefix):
-    state = {"last": -1}
-
-    def cb(done, total):
-        pct = int(done * 100 / total)
-        if pct != state["last"]:
-            state["last"] = pct
-            sys.stdout.write(f"\r{prefix} {pct:3d}%  ({done}/{total} bytes)")
+    def newline(self):
+        if self.active:
+            sys.stdout.write("\n")
             sys.stdout.flush()
-    return cb
+            self.active = False
+
+    def log(self, message):
+        self.newline()
+        print(f"  {message}")
+
+    def __call__(self, event):
+        phase = event.get("phase") or "下载"
+        total = int(event.get("total") or 0)
+        done = int(event.get("done") or 0)
+        percent = int(float(event.get("percent") or 0))
+
+        if phase != self.phase:
+            self.newline()
+            self.phase = phase
+            self.percent = -1
+            self.megabytes = -1
+            if phase in ("合并", "完成"):
+                return
+        if phase in ("合并", "完成"):
+            return
+
+        if total > 0:
+            if percent == self.percent:
+                return
+            self.percent = percent
+            text = (
+                f"  {phase}: {percent:3d}% "
+                f"({done / 1048576:.1f}/{total / 1048576:.1f} MB)"
+            )
+        else:
+            megabyte = int(done / 1048576)
+            if megabyte == self.megabytes:
+                return
+            self.megabytes = megabyte
+            text = f"  {phase}: {megabyte} MB"
+        sys.stdout.write("\r" + text + "    ")
+        sys.stdout.flush()
+        self.active = True
 
 
-def merge_av(video_path, audio_path, out_path):
-    cmd = [ffmpeg_bin(), "-i", video_path]
-    if audio_path:
-        cmd += ["-i", audio_path]
-    cmd += ["-c", "copy", "-movflags", "+faststart", "-y", out_path]
-    rc = subprocess.run(cmd, capture_output=True, text=True).returncode
-    if rc != 0:
-        raise IOError(f"ffmpeg 合并失败 rc={rc}")
-    for p in (video_path, audio_path):
-        if p and os.path.exists(p):
-            os.remove(p)
+def build_parser():
+    parser = argparse.ArgumentParser(
+        description="根据 B 站视频链接解析并下载 MP4（支持已充电账号的 Cookie）",
+    )
+    parser.add_argument("url", help="B 站视频链接、分享短链、BV 号或 av 号")
+    parser.add_argument(
+        "--cookie-file", default=None,
+        help="Cookie 文件路径；默认读取程序目录的 cookie.txt（存在时）",
+    )
+    parser.add_argument(
+        "--qn", type=int, default=127,
+        help="目标清晰度：127=自动最高(默认)，80=1080P，64=720P，32=480P，16=360P",
+    )
+    parser.add_argument(
+        "--out-dir", default="downloads", help="MP4 输出目录（默认 downloads）",
+    )
+    parser.add_argument(
+        "--page", type=int, default=None,
+        help="分P序号；默认使用链接中的 ?p= 参数，否则为 P1",
+    )
+    parser.add_argument(
+        "--list-pages", action="store_true", help="只列出分P信息，不下载",
+    )
+    return parser
 
 
-def main():
+def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
 
-    ap = argparse.ArgumentParser()
-    ap.add_argument("url")
-    ap.add_argument("--cookie-file", default="cookie.txt")
-    ap.add_argument("--qn", type=int, default=64, help="目标清晰度: 16/32/64/80/112")
-    ap.add_argument("--out-dir", default="downloads")
-    args = ap.parse_args()
+    args = build_parser().parse_args(argv)
+    cookie_path = args.cookie_file or default_cookie_path()
+    if args.cookie_file and not os.path.exists(cookie_path):
+        print(f"错误: Cookie 文件不存在: {cookie_path}", file=sys.stderr)
+        return 2
 
     cookie = ""
-    if os.path.exists(args.cookie_file):
-        with open(args.cookie_file, "r", encoding="utf-8") as f:
-            cookie = f.read().strip()
-        print(f"已加载 Cookie（来自 {args.cookie_file}）")
+    if os.path.exists(cookie_path):
+        try:
+            cookie = load_cookie(cookie_path)
+        except OSError as exc:
+            print(f"错误: 无法读取 Cookie 文件: {exc}", file=sys.stderr)
+            return 2
+        print(f"已加载 Cookie（来自 {cookie_path}）")
     else:
-        print("未找到 Cookie 文件，以免登录模式运行（充电专属视频只能拿到试看片段）")
+        print(
+            f"未找到 Cookie 文件（{cookie_path}），以免登录模式运行："
+            "公开视频最高 720P，充电专属视频只能获取试看片段"
+        )
 
-    parsed = parse_url(args.url)
-    client = BiliClient(cookie=cookie)
+    printer = ProgressPrinter()
+    try:
+        parsed = parse_url(args.url)
+        client = BiliClient(cookie=cookie)
+        info = get_video_info(
+            client, bvid=parsed.get("bvid"), avid=parsed.get("avid"),
+        )
+        print(f"标题: {info['title']}")
+        print(
+            f"UP主: {info['owner'] or '未知'}  "
+            f"时长: {format_duration(info['duration'])}  "
+            f"共 {len(info['pages'])} P"
+        )
+        if info["is_upower_exclusive"]:
+            if client.is_logged_in:
+                print(
+                    "提示: 这是充电专属视频，将使用已配置的账号 Cookie 尝试获取完整内容；"
+                    "仅当该账号已为 UP 主充电时才能下载完整版。"
+                )
+            else:
+                print(
+                    "提示: 这是充电专属视频，当前没有登录 Cookie，只能获取官方试看片段；"
+                    "请配置已充电账号的 Cookie 后重试。"
+                )
 
-    info = get_video_info(client, bvid=parsed.get("bvid"), avid=parsed.get("avid"))
-    page = parsed.get("page", 1)
-    pg = next((p for p in info["pages"] if p["page"] == page), info["pages"][0])
+        if args.list_pages:
+            wanted = parsed.get("page", 1)
+            for page in info["pages"]:
+                mark = " *" if int(page.get("page") or 0) == int(wanted) else ""
+                print(
+                    f"  P{page['page']}{mark}  cid={page['cid']}  "
+                    f"时长 {format_duration(page.get('duration'))}  "
+                    f"{page.get('part') or ''}".rstrip()
+                )
+            return 0
 
-    print(f"标题: {info['title']}")
-    print(f"UP主: {info['owner']}  时长: {info['duration']}s  分P: {pg['part']}")
-    if info["is_upower_exclusive"]:
-        print("!! 充电专属视频：免登录仅能获取试看片段；"
-              "完整内容需已充电账号的 Cookie（cookie.txt）")
+        page_no = args.page if args.page is not None else parsed.get("page", 1)
+        page = find_page(info["pages"], page_no)
+        part = page.get("part") or ""
+        print(f"分P: P{page['page']} {part}".rstrip())
+        print(f"目标清晰度: {args.qn}（实际以账号权益为准；免登录最高 720P）")
 
-    data = get_playurl(client, info["bvid"], pg["cid"], qn=args.qn)
-    os.makedirs(args.out_dir, exist_ok=True)
-    base = sanitize(f"{info['title']}_P{pg['page']}_{pg['part']}")
-    out_path = os.path.join(args.out_dir, base + ".mp4")
+        result = download_video(
+            client, info, page, args.qn, args.out_dir,
+            progress_cb=printer, log_cb=printer.log,
+            ffmpeg_bin=get_ffmpeg(), ffprobe_bin=get_ffprobe(),
+        )
+    except KeyboardInterrupt:
+        printer.newline()
+        print("\n已取消", file=sys.stderr)
+        return 130
+    except (
+        BiliApiError, BiliNetworkError, DownloadError, DownloadCancelled,
+        MediaError, ValueError, OSError,
+    ) as exc:
+        printer.newline()
+        print(f"\n错误: {exc}", file=sys.stderr)
+        return 1
 
-    if "durl" in data and data["durl"]:
-        # 整段式（试看片段/单文件mp4），可能多段
-        segs = []
-        total = len(data["durl"])
-        for i, seg in enumerate(data["durl"]):
-            seg_path = os.path.join(args.out_dir, f"_seg_{info['bvid']}_{i}.mp4")
-            print(f"\n下载片段 {i+1}/{total} ...")
-            download_stream(seg["url"], seg_path,
-                            expected_size=seg.get("size", 0),
-                            progress_cb=show_progress(f"  seg{i+1}"))
-            segs.append(seg_path)
-        if len(segs) == 1:
-            os.replace(segs[0], out_path)
-        else:
-            list_file = os.path.join(args.out_dir, "_concat.txt")
-            with open(list_file, "w", encoding="utf-8") as f:
-                for s in segs:
-                    f.write(f"file '{os.path.abspath(s)}'\n")
-            subprocess.run([ffmpeg_bin(), "-f", "concat", "-safe", "0",
-                            "-i", list_file, "-c", "copy",
-                            "-movflags", "+faststart", "-y", out_path],
-                           check=True, capture_output=True, text=True)
-            os.remove(list_file)
-            for s in segs:
-                os.remove(s)
-        got_seconds = sum(s["length"] for s in data["durl"]) / 1000.0
-        if got_seconds < pg["duration"] * 0.95:
-            print(f"\n!! 仅获取到 {got_seconds:.0f}s / {pg['duration']}s —— "
-                  "这是试看片段。完整下载需要登录Cookie（已充电/有观看权限的账号）")
-    elif "dash" in data and data["dash"]:
-        d = data["dash"]
-        v = max(d["video"], key=lambda x: x["id"])
-        audios = d.get("audio") or []
-        a = max(audios, key=lambda x: x["id"]) if audios else None
-        v_path = os.path.join(args.out_dir, f"_{info['bvid']}_v.m4s")
-        a_path = os.path.join(args.out_dir, f"_{info['bvid']}_a.m4s")
-        print("\n下载视频流 ...")
-        download_stream(v["baseUrl"], v_path, expected_size=0,
-                        progress_cb=show_progress("  video"))
-        if a:
-            print("\n下载音频流 ...")
-            download_stream(a["baseUrl"], a_path, expected_size=0,
-                            progress_cb=show_progress("  audio"))
-        merge_av(v_path, a_path if a else None, out_path)
-    else:
-        raise BiliApiError(-2, "playurl 响应中既无 durl 也无 dash")
-
-    size_mb = os.path.getsize(out_path) / 1024 / 1024
-    print(f"\n完成: {out_path}  ({size_mb:.1f} MB)")
+    printer.newline()
+    print(f"完成: {result['path']}")
+    print(
+        f"清晰度: {result['quality_label']}  通道: {result['channel']}  "
+        f"大小: {result['size'] / 1048576:.1f} MB"
+    )
+    if result["is_preview"]:
+        print(f"警告: {result['warning']}", file=sys.stderr)
+    return 0
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except BiliApiError as e:
-        print(f"\nAPI错误: {e}", file=sys.stderr)
-        sys.exit(1)
+    sys.exit(main())
